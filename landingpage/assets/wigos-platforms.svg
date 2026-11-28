@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 560" width="800" height="560" role="img" aria-label="WIGOS integrated global observing system platforms: surface stations, radiosonde, aircraft, satellite and ocean buoys feeding NWP and monitoring">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0%" stop-color="#17325c"/>
+      <stop offset="55%" stop-color="#10233d"/>
+      <stop offset="100%" stop-color="#0a1830"/>
+    </radialGradient>
+    <radialGradient id="globe" cx="38%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#2f6fe4"/>
+      <stop offset="60%" stop-color="#1e4f9c"/>
+      <stop offset="100%" stop-color="#13315f"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7cb8ff"/>
+      <stop offset="100%" stop-color="#5c8fe9"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7cb8ff" stop-opacity="0.15"/>
+      <stop offset="50%" stop-color="#7cb8ff" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#7cb8ff" stop-opacity="0.15"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#06122a" flood-opacity="0.55"/>
+    </filter>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="3.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="800" height="560" fill="url(#bg)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#2a4a7f" stroke-width="1" opacity="0.20">
+    <path d="M0 140 H800 M0 280 H800 M0 420 H800"/>
+    <path d="M160 0 V560 M320 0 V560 M480 0 V560 M640 0 V560"/>
+  </g>
+
+  <!-- Orbit ellipses -->
+  <g fill="none" stroke="url(#orbit)" stroke-width="2">
+    <ellipse cx="400" cy="300" rx="300" ry="118" transform="rotate(-14 400 300)"/>
+    <ellipse cx="400" cy="300" rx="345" ry="150" transform="rotate(10 400 300)" opacity="0.6"/>
+  </g>
+
+  <!-- Globe -->
+  <g filter="url(#soft)">
+    <circle cx="400" cy="300" r="132" fill="url(#globe)"/>
+    <circle cx="400" cy="300" r="132" fill="none" stroke="#5c8fe9" stroke-width="1.5" opacity="0.6"/>
+    <!-- latitude / longitude -->
+    <g fill="none" stroke="#bcd6ff" stroke-width="1" opacity="0.30">
+      <ellipse cx="400" cy="300" rx="132" ry="46"/>
+      <ellipse cx="400" cy="300" rx="132" ry="90"/>
+      <ellipse cx="400" cy="300" rx="46" ry="132"/>
+      <ellipse cx="400" cy="300" rx="90" ry="132"/>
+      <path d="M268 300 H532"/>
+    </g>
+    <!-- continents (stylised) -->
+    <g fill="#9fc4ff" opacity="0.42">
+      <path d="M352 236 c28 -12 56 -6 70 8 c8 8 -4 20 -18 22 c-18 3 -40 -4 -54 -12 c-10 -6 -6 -14 2 -18 Z"/>
+      <path d="M330 292 c26 10 30 34 18 50 c-10 12 -30 8 -36 -8 c-6 -16 -2 -38 18 -42 Z"/>
+      <path d="M438 322 c30 4 52 22 48 40 c-3 14 -26 18 -44 8 c-16 -9 -22 -30 -4 -48 Z"/>
+    </g>
+  </g>
+
+  <!-- Satellite on orbit -->
+  <g transform="translate(690 150)" filter="url(#glow)">
+    <rect x="-18" y="-8" width="36" height="16" rx="4" fill="#cfe2ff"/>
+    <rect x="-46" y="-10" width="22" height="20" rx="3" fill="url(#accent)"/>
+    <rect x="24" y="-10" width="22" height="20" rx="3" fill="url(#accent)"/>
+    <path d="M0 -8 v16" stroke="#5c8fe9" stroke-width="1.5"/>
+  </g>
+
+  <!-- Radiosonde balloon -->
+  <g transform="translate(120 150)" filter="url(#glow)">
+    <circle cx="0" cy="0" r="15" fill="#ffd166" opacity="0.95"/>
+    <path d="M0 15 C6 55 -6 90 0 128" stroke="#ffd166" stroke-width="2" fill="none" stroke-dasharray="3 5"/>
+    <rect x="-5" y="128" width="10" height="14" rx="2" fill="#e0e6f0"/>
+  </g>
+
+  <!-- Aircraft -->
+  <g transform="translate(560 210)" filter="url(#glow)">
+    <path d="M-26 0 L20 -6 L26 0 L20 6 Z" fill="#dfe8f5"/>
+    <path d="M-6 0 L-20 16 L-12 16 L2 3 Z" fill="#b9cdea"/>
+    <path d="M-6 0 L-20 -16 L-12 -16 L2 -3 Z" fill="#b9cdea"/>
+  </g>
+
+  <!-- Surface station (low left) -->
+  <g transform="translate(250 420)" filter="url(#glow)">
+    <rect x="-4" y="-26" width="8" height="26" fill="#8fb2e8"/>
+    <rect x="-16" y="-46" width="32" height="5" rx="2" fill="#cfe2ff"/>
+    <rect x="-10" y="-56" width="20" height="5" rx="2" fill="#cfe2ff"/>
+    <circle cx="0" cy="-62" r="4" fill="#7cb8ff"/>
+  </g>
+
+  <!-- Ocean buoy (low right) -->
+  <g transform="translate(560 420)" filter="url(#glow)">
+    <path d="M-20 0 Q0 14 20 0 L16 12 Q0 20 -16 12 Z" fill="#5c8fe9"/>
+    <rect x="-3" y="-30" width="6" height="30" fill="#9fc4ff"/>
+    <circle cx="0" cy="-36" r="6" fill="url(#accent)"/>
+    <!-- waves -->
+    <path d="M-40 22 q10 -8 20 0 t20 0 t20 0 t20 0" fill="none" stroke="#5c8fe9" stroke-width="2" opacity="0.5"/>
+  </g>
+
+  <!-- Links (dashed) from globe to platforms -->
+  <g stroke="#7cb8ff" stroke-width="1.4" stroke-dasharray="2 6" opacity="0.55" fill="none">
+    <path d="M330 210 C300 260 250 360 250 410"/>
+    <path d="M400 170 C480 150 520 180 552 200"/>
+    <path d="M470 220 C520 300 545 370 560 405"/>
+    <path d="M300 220 C230 200 160 175 128 160"/>
+  </g>
+
+  <!-- Floating data dots -->
+  <g fill="#7cb8ff">
+    <circle cx="200" cy="300" r="2.5" opacity="0.8"/>
+    <circle cx="620" cy="330" r="2.5" opacity="0.8"/>
+    <circle cx="470" cy="120" r="2" opacity="0.7"/>
+    <circle cx="330" cy="470" r="2" opacity="0.7"/>
+  </g>
+</svg>

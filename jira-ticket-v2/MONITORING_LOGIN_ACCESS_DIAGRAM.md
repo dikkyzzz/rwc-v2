@@ -75,29 +75,26 @@ flowchart LR
 
 ## 5. Session Characteristics
 
-- Session monitoring disimpan di memory server (`monitoringSessions`), bukan Redis/database session store.
+- Session monitoring disimpan sebagai token SHA-256 di tabel `session` MySQL (kind `monitoring`) dengan mirror in-memory di proses. Karena dipersist ke DB, session **tetap berlaku setelah service restart** (dimuat ulang saat boot via `PersistentSessionStore.load()`).
 - Masa berlaku session: 24 jam.
 - Cookie yang dipakai: `monitoring_session`.
-- Cookie diset sebagai `HttpOnly` dan `SameSite=Lax`.
-- Jika service restart, semua session monitoring akan hilang dan user harus login ulang.
+- Cookie diset sebagai `HttpOnly` dan `SameSite=Lax` (plus `Secure` bila HTTPS).
 
 ## 6. User Provisioning
+
+Aplikasi **tidak lagi melakukan seeding akun otomatis**. Saat start, `initializeMonitoringUsers` hanya memastikan tabel `monitoring_user` ada beserta kolomnya.
 
 ```mermaid
 flowchart TD
     A[Server start] --> B[initializeMonitoringUsers]
     B --> C[Pastikan tabel monitoring_user ada]
-    C --> D[Seed privileged users]
-    D --> E[superadmin@rwc.local]
-    D --> F[rwc.indonesia@rwc.local]
-    D --> G[wmo.secretariat@rwc.local]
-    D --> H[wmo.centre@rwc.local]
-    C --> I[Ambil daftar negara dari tabel country]
-    I --> J[Buat akun NFP per negara]
-    J --> K[Format: nfp.slug-negara@rwc.local]
-    J --> L[Role: user]
-    J --> M[access_country_name + access_country_code diisi]
+    C --> D[Tidak ada seed akun]
+    D --> E[User dibuat via panel admin<br/>atau diimpor dari dump DB operasional]
 ```
+
+> Seeding default (`superadmin@rwc.local` dkk. + akun NFP per negara dengan
+> password `ChangeMe123!`) sudah **dihapus** karena menimpa `password_hash`
+> user asli setiap restart.
 
 ## 7. Endpoint Mapping
 

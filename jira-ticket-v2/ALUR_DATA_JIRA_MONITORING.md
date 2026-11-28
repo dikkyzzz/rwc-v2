@@ -46,14 +46,9 @@ Field yang di-*scrape* per issue:
 flowchart TD
     A[Jira WMO<br/>jira.wmo.int] -->|REST API v2 + PAT| B[jira-client.js]
 
-    B -->|Muat cookie| C{Cookie valid?}
-    C -->|Ya| D[Lewati login]
-    C -->|Tidak| E[Login dgn kredensial<br/>maks 3x percobaan]
+    B --> F[Query JQL:<br/>reporter = RWC Indonesia]
 
-    D --> F[Query JQL:<br/>reporter = RWC Indonesia]
-    E --> F
-
-    F -->|Paginasi 5 halaman x 50| G[Scrape baris issue<br/>page.evaluate]
+    F -->|REST API v2 /search<br/>Bearer PAT + paginasi 5x50| G[Terima JSON issue<br/>mapIssue + resolve custom fields]
     G --> H{Ada issue baru?}
     H -->|Ya| I[Kumpulkan issue]
     H -->|Tidak| J[Berhenti scraping]
@@ -96,8 +91,8 @@ sequenceDiagram
     else Idle
         L-->>S: false (set true)
         S->>J: GET /rest/api/2/search (Bearer PAT)
-        J-->>S: HTML hasil pencarian
-        S->>S: Parse baris issue (5 halaman)
+        J-->>S: JSON issue (paginasi, halte saat halaman < penuh)
+        S->>S: mapIssue (resolve custom field WIGOS)
         alt Total issue > 0
             S->>F: Tulis ulang issues.json
             S->>LOG: "Total N issue disimpan"
@@ -116,8 +111,8 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     subgraph Ketahanan
-        R1[Retry login<br/>maks 3x]
-        R2[Retry muat halaman<br/>maks 3x per halaman]
+        R1[Retry HTTP<br/>maks 3x backoff]
+        R2[Paginasi berhenti<br/>saat halaman tidak penuh]
         R3[Lock isScraping<br/>cegah race condition]
         R4[Safety guard<br/>tidak timpa dgn 0 issue]
     end

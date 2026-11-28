@@ -156,7 +156,7 @@ punya satu stasiun GBON, sehingga chart dan legenda dipenuhi enam entri 66,7%.
 
 > **Catatan deployment:** materi berada di `landingpage/assets/materi`
 > (421 MB, git-ignored). Link memakai `MATERI_BASE`, dapat diubah lewat
-> `NEXT_PUBLIC_MATERI_BASE_URL` (default `http://192.168.15.57/assets/materi`).
+> `NEXT_PUBLIC_MATERI_BASE_URL` (default `/assets/materi`, same-origin via Caddy).
 
 ---
 
@@ -189,7 +189,7 @@ Endpoint `admin/*` memerlukan JWT + role.
 | `REPORTS_HOST_DIR` | Folder host yang di-mount | `./data/REPORT` |
 | `WMO_API_TOKEN` | Token WMO (menaikkan kuota 100/IP/hari) | kosong |
 | `NEXT_PUBLIC_API_BASE_URL` | Base API untuk web | `http://localhost:8000/api/v1` |
-| `NEXT_PUBLIC_MATERI_BASE_URL` | Base materi pelatihan | `http://192.168.15.57/assets/materi` |
+| `NEXT_PUBLIC_MATERI_BASE_URL` | Base materi pelatihan | `/assets/materi` (same-origin) |
 | `WDQMS_SUMMARY_TTL_MS` | TTL cache ringkasan landing | `300000` |
 | `WDQMS_SUMMARY_LOOKBACK_DAYS` | Mundur maksimum saat cari data | `14` |
 

@@ -65,3 +65,19 @@ Thumbs.db
 # Local checkout of the WIRA chatbot repo (served at /wira).
 # Not a submodule: the build context is provided via WIRA_SRC_DIR.
 chatbot-wira-upstream/
+
+# --- Database dumps & seed data (sensitive / too large) -------
+# Full DB dump ~491 MB (over GitHub's 100 MB limit) and contains
+# operational data. Back up out-of-band, not in git.
+wdqms-full.dump
+*.dump
+# User seed with password hashes (sensitive).
+monitoring_user.sql
+
+# --- Raw source media (already copied into app assets) --------
+new.jpg
+
+# --- Bundled Chromium shared libraries (regenerable) ----------
+# Extracted .so files so Puppeteer can run without root apt.
+# Recreate with the documented apt-get download + dpkg-deb steps.
+jira-ticket-v2/server/chrome-libs/

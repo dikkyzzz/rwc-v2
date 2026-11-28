@@ -10,13 +10,6 @@ const monitoringSessions = new PersistentSessionStore('monitoring');
 const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MONITORING_SESSION_COOKIE = 'monitoring_session';
 const ADMIN_SESSION_COOKIE = 'admin_session';
-const DEFAULT_MONITORING_PASSWORD = 'ChangeMe123!';
-const MONITORING_PRIVILEGED_SEEDS = [
-    { email: 'superadmin@rwc.local', displayName: 'Super Admin', role: 'super_admin' },
-    { email: 'rwc.indonesia@rwc.local', displayName: 'RWC Indonesia', role: 'admin' },
-    { email: 'wmo.secretariat@rwc.local', displayName: 'WMO Secretariat', role: 'admin' },
-    { email: 'wmo.centre@rwc.local', displayName: 'WMO Centre', role: 'admin' }
-];
 
 // Generate session token
 function generateToken() {
@@ -244,6 +237,32 @@ function requireSuperAdmin(req, res, next) {
     next();
 }
 
+// Resolve the current admin session (Bearer token or httpOnly cookie) without
+// sending a response. Returns { token, session } or null. Used where a route
+// wants to know "is anyone signed in?" but must not hard-fail.
+function getAdminSessionFromRequest(req) {
+    const authHeader = req.headers.authorization;
+    let token = null;
+
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.substring(7);
+    }
+    if (!token) {
+        const cookies = parseCookies(req);
+        token = cookies[ADMIN_SESSION_COOKIE] || null;
+    }
+    if (!token || !sessions.has(token)) {
+        return null;
+    }
+
+    const session = sessions.get(token);
+    if (!session || Date.now() - session.createdAt > SESSION_MAX_AGE_MS) {
+        sessions.delete(token);
+        return null;
+    }
+    return { token, session };
+}
+
 module.exports = {
     sessions,
     PROTECTED_SLUGS,
@@ -254,8 +273,6 @@ module.exports = {
     monitoringSessions,
     SESSION_MAX_AGE_MS,
     MONITORING_SESSION_COOKIE,
-    DEFAULT_MONITORING_PASSWORD,
-    MONITORING_PRIVILEGED_SEEDS,
     generateToken,
     createPasswordHash,
     verifyPassword,
@@ -267,5 +284,6 @@ module.exports = {
     authenticateMonitoring,
     monitoringPageAuth,
     authenticateAdmin,
-    requireSuperAdmin
+    requireSuperAdmin,
+    getAdminSessionFromRequest
 };

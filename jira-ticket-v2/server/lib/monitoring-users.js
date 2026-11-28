@@ -1,14 +1,9 @@
 // server/lib/monitoring-users.js
-// Country lookup, issue filtering and the monitoring_user seeding routine.
+// Country lookup, issue filtering and monitoring_user table bootstrap.
 const fs = require('fs');
 const path = require('path');
 const db = require('../config/database');
-const {
-    DEFAULT_MONITORING_PASSWORD,
-    MONITORING_PRIVILEGED_SEEDS,
-    createPasswordHash,
-    hasGlobalMonitoringAccess
-} = require('./auth');
+const { hasGlobalMonitoringAccess } = require('./auth');
 
 async function getCountryRows() {
     return db.query("SELECT id, name, country_code FROM country ORDER BY name");
@@ -112,48 +107,9 @@ async function initializeMonitoringUsers() {
     await db.execute(`ALTER TABLE monitoring_user MODIFY access_country_name VARCHAR(191) NULL`);
     await db.execute(`ALTER TABLE monitoring_user MODIFY access_country_code VARCHAR(100) NULL`);
 
-    const slugifyEmailSegment = (value) => String(value || '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-
-    for (const privilegedUser of MONITORING_PRIVILEGED_SEEDS) {
-        await db.execute(
-            `INSERT INTO monitoring_user (email, password_hash, role, display_name, access_country_name, access_country_code, is_active)
-             VALUES (?, ?, ?, ?, NULL, NULL, 1)
-             ON DUPLICATE KEY UPDATE
-                role = VALUES(role),
-                display_name = VALUES(display_name),
-                access_country_name = VALUES(access_country_name),
-                access_country_code = VALUES(access_country_code),
-                is_active = 1`,
-            [privilegedUser.email, createPasswordHash(DEFAULT_MONITORING_PASSWORD), privilegedUser.role, privilegedUser.displayName]
-        );
-    }
-
-    const countries = await getCountryRows();
-    for (const country of countries) {
-        const emailSegment = slugifyEmailSegment(country.name || country.country_code);
-        if (!emailSegment) continue;
-
-        const email = `nfp.${emailSegment}@rwc.local`;
-        const displayName = `NFP WDQMS ${country.name}`;
-        const existingUsers = await db.query(
-            `SELECT id FROM monitoring_user
-             WHERE role = 'user' AND access_country_name = ?
-             LIMIT 1`,
-            [country.name]
-        );
-        if (existingUsers.length > 0) {
-            continue;
-        }
-
-        await db.execute(
-            `INSERT INTO monitoring_user (email, password_hash, role, display_name, access_country_name, access_country_code, is_active)
-             VALUES (?, ?, 'user', ?, ?, ?, 1)`,
-            [email, createPasswordHash(DEFAULT_MONITORING_PASSWORD), displayName, country.name, country.country_code]
-        );
-    }
+    // No automatic account seeding: monitoring users are managed via the
+    // admin panel (or restored from an operational DB dump). Seeding default
+    // passwords here used to overwrite real password hashes on every restart.
 }
 
 module.exports = {

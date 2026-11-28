@@ -4,6 +4,10 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const {
+    getMonitoringSessionFromRequest,
+    getAdminSessionFromRequest,
+} = require('../lib/auth');
 
 const router = express.Router();
 
@@ -12,6 +16,11 @@ const CACHE_DIR = path.join(__dirname, '../../cache');
 const WDQMS_V2_TIMEOUT_MS = parseInt(process.env.WDQMS_V2_TIMEOUT_MS || '10000', 10) || 10000;
 const WDQMS_SUMMARY_TTL_MS = parseInt(process.env.WDQMS_SUMMARY_TTL_MS || '300000', 10) || 300000;
 const WDQMS_SUMMARY_LOOKBACK_DAYS = Math.max(0, parseInt(process.env.WDQMS_SUMMARY_LOOKBACK_DAYS || '14', 10) || 0);
+// Base URL FastAPI v2. Sebelumnya dipakai sebagai variabel bebas (undefined),
+// sehingga /api/wdqms-summary selalu gagal dengan "WDQMS_V2_API_URL is not
+// defined". Baca dari env secara eksplisit.
+const WDQMS_V2_API_URL = (process.env.WDQMS_V2_API_URL || 'http://127.0.0.1').replace(/\/+$/, '');
+const WDQMS_V2_WEB_URL = (process.env.WDQMS_V2_WEB_URL || 'http://127.0.0.1').replace(/\/+$/, '');
 const WDQMS_SUMMARY_CACHE_FILE = path.join(CACHE_DIR, 'wdqms-summary.json');
 
 let cachedWdqmsSummary = null;
@@ -212,6 +221,33 @@ router.get('/api/wdqms-summary', async (req, res) => {
                 message: 'WDQMS v2 API belum tersedia'
             });
         }
+    }
+});
+
+// /api/ticket-summary — aggregate ticket counts for the landing page's Jira
+// card. Requires a signed-in staff session (monitoring OR admin); anonymous
+// visitors get 401 so ticket numbers are not exposed before login.
+router.get('/api/ticket-summary', (req, res, next) => {
+    if (getMonitoringSessionFromRequest(req) || getAdminSessionFromRequest(req)) {
+        return next();
+    }
+    return res.status(401).json({ message: 'Not signed in' });
+}, async (req, res) => {
+    try {
+        const issuesPath = path.join(__dirname, '..', '..', 'issues.json');
+        const raw = await fs.promises.readFile(issuesPath, 'utf8');
+        const issues = JSON.parse(raw);
+
+        const total = issues.length;
+        const statusOf = (i) => (i.status || '').toLowerCase().trim();
+        const closed = issues.filter((i) => statusOf(i) === 'closed').length;
+        const open = issues.filter((i) => ['open', 'to do', 'in progress', 'triage', 'in review', 'under investigation', 'escalated', 'incident'].includes(statusOf(i))).length;
+        const backlog = Math.max(0, total - closed);
+
+        return res.json({ total, closed, open, backlog, available: true });
+    } catch (error) {
+        console.warn('Ticket summary unavailable:', error.message);
+        return res.json({ available: false, total: 0, closed: 0, open: 0, backlog: 0 });
     }
 });
 

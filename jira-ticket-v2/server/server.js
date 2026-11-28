@@ -10,8 +10,6 @@ const {
     sessions,
     monitoringSessions,
     SESSION_MAX_AGE_MS,
-    DEFAULT_MONITORING_PASSWORD,
-    MONITORING_PRIVILEGED_SEEDS,
     generateToken,
     createPasswordHash,
     verifyPassword,
@@ -27,6 +25,7 @@ const {
     monitoringPageAuth,
     authenticateAdmin,
     requireSuperAdmin,
+    getAdminSessionFromRequest,
 } = require('./lib/auth');
 const { hashToken, ensureSessionTable } = require('./lib/session-store');
 const {
@@ -44,13 +43,67 @@ const { router: monitoringRouter } = require('./routes/monitoring');
 const AdmZip = require('adm-zip');
 const puppeteer = require('puppeteer');
 
+// Panjang minimum password untuk user monitoring (create/update/reset).
+const MIN_PASSWORD_LENGTH = 8;
+
 // Each request gets its own browser — simple and reliable
+//
+// Chart rendering uses Puppeteer. On this host the system is missing several
+// Chromium shared libraries (libatk, libatspi, libXdamage, ...). Instead of
+// requiring root to apt-install them, we ship the needed .so files under
+// server/chrome-libs and point LD_LIBRARY_PATH at them for the browser
+// process. The headless shell binary is lighter than full Chrome.
+const CHROME_LIBS_DIR = path.join(__dirname, 'chrome-libs');
+
+// Resolve a headless Chromium binary. Prefer an explicit env override, then the
+// puppeteer-managed cache (version-agnostic glob), so a puppeteer upgrade does
+// not break chart rendering.
+function resolvePuppeteerExecutable() {
+    if (process.env.PUPPETEER_EXECUTABLE_PATH) {
+        return process.env.PUPPETEER_EXECUTABLE_PATH;
+    }
+    const cacheRoot = path.join(process.env.HOME || '/home/rwc', '.cache', 'puppeteer');
+    for (const kind of ['chrome-headless-shell', 'chrome']) {
+        const base = path.join(cacheRoot, kind);
+        try {
+            const versions = fs.readdirSync(base).sort().reverse();
+            for (const ver of versions) {
+                const candidates = [
+                    path.join(base, ver, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+                    path.join(base, ver, 'chrome-linux64', 'chrome')
+                ];
+                for (const c of candidates) {
+                    if (fs.existsSync(c)) return c;
+                }
+            }
+        } catch (_) { /* ignore missing dir */ }
+    }
+    return null;
+}
+
+const PUPPETEER_EXECUTABLE = resolvePuppeteerExecutable();
+
 async function launchBrowserSafe() {
-    return puppeteer.launch({
+    const env = { ...process.env };
+    // Prepend our bundled libs so the browser can resolve missing .so files.
+    env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH
+        ? `${CHROME_LIBS_DIR}:${env.LD_LIBRARY_PATH}`
+        : CHROME_LIBS_DIR;
+
+    const launchOptions = {
         headless: true,
         protocolTimeout: 120000,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-    });
+        env,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+    };
+
+    // Use the resolved headless-shell if found; otherwise let Puppeteer resolve
+    // its own bundled browser.
+    if (PUPPETEER_EXECUTABLE) {
+        launchOptions.executablePath = PUPPETEER_EXECUTABLE;
+    }
+
+    return puppeteer.launch(launchOptions);
 }
 function releaseBrowser(browser) {}
 
@@ -156,8 +209,72 @@ async function countMonitoringUsersByRole(role) {
     return Number(rows[0]?.total || 0);
 }
 
+// --- Simple in-memory login rate limiter --------------------------------
+// No extra dependency: track failed attempts per IP in a Map, reset after a
+// window. Successful logins clear the counter. Protects both admin and
+// monitoring login endpoints from brute-force.
+const LOGIN_RATE_LIMIT = 10;          // attempts per window
+const LOGIN_RATE_WINDOW_MS = 60_000;  // 1 minute
+const loginAttempts = new Map();      // ip -> { count, resetAt }
+
+function loginRateLimiter(req, res, next) {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    let entry = loginAttempts.get(ip);
+
+    if (!entry || now >= entry.resetAt) {
+        entry = { count: 0, resetAt: now + LOGIN_RATE_WINDOW_MS };
+        loginAttempts.set(ip, entry);
+    }
+
+    if (entry.count >= LOGIN_RATE_LIMIT) {
+        const retryAfter = Math.ceil((entry.resetAt - now) / 1000);
+        res.setHeader('Retry-After', String(retryAfter));
+        return res.status(429).json({
+            message: `Terlalu banyak percobaan login. Coba lagi dalam ${retryAfter} detik.`
+        });
+    }
+    next();
+}
+
+function recordLoginFailure(req) {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const entry = loginAttempts.get(ip);
+    if (entry) entry.count += 1;
+}
+
+function clearLoginFailures(req) {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    loginAttempts.delete(ip);
+}
+
+// --- Admin audit log -----------------------------------------------------
+// Record destructive / sensitive admin actions (user & country mutations)
+// for accountability. Best-effort: a logging failure never blocks the action.
+async function logAdminAction(req, action, targetType, targetId, detail) {
+    try {
+        const actor = req.admin || {};
+        const ip = req.ip || req.socket?.remoteAddress || null;
+        await db.execute(
+            `INSERT INTO admin_audit_log (actor_email, actor_id, action, target_type, target_id, detail, ip)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+                actor.email || 'unknown',
+                actor.id || null,
+                action,
+                targetType,
+                targetId != null ? String(targetId) : null,
+                detail ? JSON.stringify(detail) : null,
+                ip
+            ]
+        );
+    } catch (error) {
+        console.error('Failed to write admin audit log:', error.message);
+    }
+}
+
 // Login endpoint
-app.post('/api/admin/login', async (req, res) => {
+app.post('/api/admin/login', loginRateLimiter, async (req, res) => {
     const identifier = String(req.body?.username || req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
 
@@ -176,9 +293,11 @@ app.post('/api/admin/login', async (req, res) => {
         );
 
         if (!rows.length || !rows[0].is_active || !verifyPassword(password, rows[0].password_hash)) {
+            recordLoginFailure(req);
             return res.status(401).json({ message: 'Email or password is incorrect' });
         }
 
+        clearLoginFailures(req);
         const token = generateToken();
         const user = mapMonitoringUserRow(rows[0]);
         sessions.set(token, {
@@ -355,7 +474,7 @@ app.get('/api/admin/session', authenticateAdmin, (req, res) => {
     res.json({ user: req.admin });
 });
 
-app.post('/api/monitoring/login', async (req, res) => {
+app.post('/api/monitoring/login', loginRateLimiter, async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
 
@@ -373,9 +492,11 @@ app.post('/api/monitoring/login', async (req, res) => {
         );
 
         if (!rows.length || !rows[0].is_active || !verifyPassword(password, rows[0].password_hash)) {
+            recordLoginFailure(req);
             return res.status(401).json({ message: 'Email atau password salah' });
         }
 
+        clearLoginFailures(req);
         const user = mapMonitoringUserRow(rows[0]);
 
         const token = generateToken();
@@ -395,10 +516,22 @@ app.post('/api/monitoring/login', async (req, res) => {
     }
 });
 
-app.get('/api/monitoring/session', authenticateMonitoring, (req, res) => {
-    res.json({
-        user: req.monitoringUser
-    });
+app.get('/api/monitoring/session', (req, res) => {
+    // A user may be signed in either through the monitoring login OR the admin
+    // panel. Both are portal staff, so the landing page should treat either as
+    // "signed in" (previously only the monitoring cookie was checked, so an
+    // admin-panel login still showed "Requires a monitoring account").
+    const monitoringInfo = getMonitoringSessionFromRequest(req);
+    if (monitoringInfo) {
+        return res.json({ user: monitoringInfo.session.user });
+    }
+
+    const adminInfo = getAdminSessionFromRequest(req);
+    if (adminInfo) {
+        return res.json({ user: adminInfo.session.user });
+    }
+
+    return res.status(401).json({ message: 'Not signed in' });
 });
 
 app.post('/api/monitoring/change-password', authenticateMonitoring, async (req, res) => {
@@ -583,6 +716,10 @@ app.post('/api/admin/monitoring-users', authenticateAdmin, requireSuperAdmin, as
         return res.status(400).json({ message: 'Email dan password wajib diisi' });
     }
 
+    if (password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ message: `Password minimal ${MIN_PASSWORD_LENGTH} karakter` });
+    }
+
     if (!defaults.displayName) {
         return res.status(400).json({ message: 'Display name wajib diisi' });
     }
@@ -613,6 +750,11 @@ app.post('/api/admin/monitoring-users', authenticateAdmin, requireSuperAdmin, as
              LIMIT 1`,
             [result.insertId]
         );
+
+        await logAdminAction(req, 'create', 'monitoring_user', result.insertId, {
+            email, role: defaults.role, displayName: defaults.displayName,
+            accessCountryName: defaults.accessCountryName
+        });
 
         res.json({
             message: 'User monitoring berhasil dibuat',
@@ -649,6 +791,10 @@ app.put('/api/admin/monitoring-users/:id', authenticateAdmin, requireSuperAdmin,
 
     if (defaults.role === 'user' && !defaults.accessCountryName) {
         return res.status(400).json({ message: 'Country wajib dipilih untuk user biasa' });
+    }
+
+    if (password && password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ message: `Password minimal ${MIN_PASSWORD_LENGTH} karakter` });
     }
 
     try {
@@ -715,6 +861,12 @@ app.put('/api/admin/monitoring-users/:id', authenticateAdmin, requireSuperAdmin,
             [userId]
         );
 
+        await logAdminAction(req, 'update', 'monitoring_user', userId, {
+            email, role: defaults.role, displayName: defaults.displayName,
+            accessCountryName: defaults.accessCountryName,
+            passwordChanged: Boolean(password)
+        });
+
         res.json({
             message: 'User monitoring berhasil diperbarui',
             user: mapMonitoringUserRow(rows[0])
@@ -751,10 +903,31 @@ app.delete('/api/admin/monitoring-users/:id', authenticateAdmin, requireSuperAdm
         }
 
         await db.execute(`DELETE FROM monitoring_user WHERE id = ?`, [userId]);
+        await logAdminAction(req, 'delete', 'monitoring_user', userId, { role: rows[0].role });
         res.json({ message: 'User monitoring berhasil dihapus' });
     } catch (error) {
         console.error('Error deleting monitoring user:', error);
         res.status(500).json({ message: 'Gagal menghapus user monitoring' });
+    }
+});
+
+// GET admin audit log (super admin only), terbaru dulu.
+app.get('/api/admin/audit-log', authenticateAdmin, requireSuperAdmin, async (req, res) => {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
+    try {
+        // LIMIT tidak bisa dipakai sebagai placeholder di mysql2 prepared
+        // statement (menyebabkan "Incorrect arguments to mysqld_stmt_execute").
+        // `limit` sudah di-clamp ke integer 1..500 sehingga aman diinterpolasi.
+        const rows = await db.query(
+            `SELECT id, actor_email, actor_id, action, target_type, target_id, detail, ip, created_at
+             FROM admin_audit_log
+             ORDER BY id DESC
+             LIMIT ${limit}`
+        );
+        res.json(rows);
+    } catch (error) {
+        console.error('Error fetching audit log:', error);
+        res.status(500).json({ message: 'Gagal mengambil audit log' });
     }
 });
 
@@ -779,6 +952,7 @@ app.post('/api/admin/countries', authenticateAdmin, async (req, res) => {
 
     try {
         const result = await db.execute("INSERT INTO country (name, country_code) VALUES (?, ?)", [name, country_code]);
+        await logAdminAction(req, 'create', 'country', result.insertId, { name, country_code });
         res.json({ id: result.insertId, name, country_code });
     } catch (err) {
         if (err.code === 'ER_DUP_ENTRY') {
@@ -794,10 +968,38 @@ app.delete('/api/admin/countries/:id', authenticateAdmin, async (req, res) => {
     const id = req.params.id;
 
     try {
+        // Jangan hapus negara yang masih dipakai user (role 'user' memakai
+        // access_country_name untuk membatasi data). Cegah agar user tidak
+        // kehilangan akses datanya secara diam-diam.
+        const countryRows = await db.query(
+            'SELECT id, name, country_code FROM country WHERE id = ? LIMIT 1',
+            [id]
+        );
+        if (!countryRows.length) {
+            return res.status(404).json({ error: 'Country not found' });
+        }
+        const country = countryRows[0];
+
+        const usage = await db.query(
+            `SELECT COUNT(*) AS total FROM monitoring_user
+             WHERE access_country_name = ? OR access_country_code = ?`,
+            [country.name, country.country_code]
+        );
+        const usedBy = Number(usage[0]?.total || 0);
+        if (usedBy > 0) {
+            return res.status(409).json({
+                error: `Country masih dipakai oleh ${usedBy} user. Ubah negara user tersebut terlebih dahulu.`,
+                usedBy
+            });
+        }
+
         const result = await db.execute("DELETE FROM country WHERE id = ?", [id]);
         if (result.affectedRows === 0) {
             return res.status(404).json({ error: 'Country not found' });
         }
+        await logAdminAction(req, 'delete', 'country', id, {
+            name: country.name, country_code: country.country_code
+        });
         res.json({ message: 'Country deleted successfully' });
     } catch (err) {
         console.error("Error deleting country:", err);
@@ -1647,7 +1849,17 @@ app.post('/api/admin/monthly-report', authenticateAdmin, async (req, res) => {
                         'Philippines': '#3498db', 'Brunei': '#95a5a6', 'United States': '#9b59b6',
                         'Singapore': '#f1c40f', 'Timor Leste': '#e67e22'
                     };
-                    return colorMap[country] || '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0');
+                    if (colorMap[country]) return colorMap[country];
+                    // Warna deterministik untuk negara yang tidak ada di map,
+                    // supaya hasil generate konsisten (sebelumnya random).
+                    const palette = ['#1abc9c', '#34495e', '#16a085', '#c0392b', '#8e44ad',
+                        '#27ae60', '#d35400', '#2980b9', '#7f8c8d', '#f1c40f'];
+                    let hash = 0;
+                    const name = String(country || '');
+                    for (let i = 0; i < name.length; i++) {
+                        hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+                    }
+                    return palette[hash % palette.length];
                 };
 
                 // Function to get color for category
@@ -1684,6 +1896,21 @@ app.post('/api/admin/monthly-report', authenticateAdmin, async (req, res) => {
                     const status = issue.status?.toLowerCase().trim() || 'unknown';
                     statusCounts[status] = (statusCounts[status] || 0) + 1;
                 });
+
+                // Urutan status tetap agar label & warna konsisten di setiap
+                // generate (sebelumnya mengikuti urutan kemunculan data, jadi
+                // warna tampak "berpindah" antar bulan).
+                const STATUS_ORDER = [
+                    'open', 'to do', 'triage', 'in progress', 'in review',
+                    'under investigation', 'escalated', 'incident',
+                    'resolved', 'done', 'closed', "won't fix", 'unknown'
+                ];
+                const orderedStatusKeys = () => {
+                    const present = Object.keys(statusCounts);
+                    const ordered = STATUS_ORDER.filter(s => present.includes(s));
+                    const extra = present.filter(s => !STATUS_ORDER.includes(s)).sort();
+                    return [...ordered, ...extra];
+                };
 
                 // 2. Country counts
                 const countryCounts = {};
@@ -1776,8 +2003,9 @@ waitForChart();
 
                 // === Chart 1a: Issue Count by Status (Vertical) ===
                 {
-                    const labels = Object.keys(statusCounts).map(s => s.charAt(0).toUpperCase() + s.slice(1));
-                    const values = Object.values(statusCounts);
+                    const keys = orderedStatusKeys();
+                    const labels = keys.map(s => s.charAt(0).toUpperCase() + s.slice(1));
+                    const values = keys.map(k => statusCounts[k]);
                     const backgroundColors = labels.map(label => getColorForStatus(label));
 
                     const chartHtml = buildChartHtml({
@@ -1804,8 +2032,9 @@ waitForChart();
 
                 // === Chart 1b: Issue Count by Status (Horizontal) ===
                 {
-                    const labels = Object.keys(statusCounts).map(s => s.charAt(0).toUpperCase() + s.slice(1));
-                    const values = Object.values(statusCounts);
+                    const keys = orderedStatusKeys();
+                    const labels = keys.map(s => s.charAt(0).toUpperCase() + s.slice(1));
+                    const values = keys.map(k => statusCounts[k]);
                     const backgroundColors = labels.map(label => getColorForStatus(label));
 
                     const chartHtml = buildChartHtml({
@@ -1824,8 +2053,9 @@ waitForChart();
 
                 // === Chart 1c: Issue Count by Status (Pie) ===
                 {
-                    const labels = Object.keys(statusCounts).map(s => s.charAt(0).toUpperCase() + s.slice(1));
-                    const values = Object.values(statusCounts);
+                    const keys = orderedStatusKeys();
+                    const labels = keys.map(s => s.charAt(0).toUpperCase() + s.slice(1));
+                    const values = keys.map(k => statusCounts[k]);
                     const backgroundColors = labels.map(label => getColorForStatus(label));
 
                     const chartHtml = buildChartHtml({
@@ -2027,19 +2257,55 @@ waitForChart();
             }
         }
 
-        // Fix chart image relationships: convert external refs to internal embedded refs
+        // Fix chart image relationships: convert external refs to internal
+        // embedded refs, and DROP relationships whose media file is not present
+        // in the archive. Otherwise Word shows "the linked image cannot be
+        // displayed" for every missing chart.
         const relsEntry = zip.getEntry('word/_rels/document.xml.rels');
         if (relsEntry) {
             let relsContent = relsEntry.getData().toString('utf8');
-            relsContent = relsContent.replace(/Target="ooxWord:\/\/word\/media\/(chart\d+\.png)"\s*TargetMode="External"/g, 'Target="media/$1"');
+            // Convert ooxWord://word/media/chartN.png (External) -> media/chartN.png
+            relsContent = relsContent.replace(
+                /Target="ooxWord:\/\/word\/media\/(chart\d+\.png)"\s*TargetMode="External"/g,
+                'Target="media/$1"'
+            );
+            // Remove image relationships that reference a media file absent from zip.
+            relsContent = relsContent.replace(
+                /<Relationship\b[^>]*Type="[^"]*\/image"[^>]*\/>/g,
+                (rel) => {
+                    const targetMatch = rel.match(/Target="([^"]+)"/);
+                    if (!targetMatch) return rel;
+                    const target = targetMatch[1];
+                    if (/^https?:/i.test(target)) return rel; // keep genuine external links
+                    const mediaPath = target.startsWith('media/') ? `word/${target}` : target;
+                    return zip.getEntry(mediaPath) ? rel : '';
+                }
+            );
             zip.updateFile('word/_rels/document.xml.rels', Buffer.from(relsContent, 'utf8'));
         }
 
-        // Fix document.xml: change v:imagedata r:id="rId5" r:href="rIdX" to r:id="rIdX" (VML embedded)
+        // Remove VML image references (r:id / r:embed) that point to relationships
+        // we just dropped, so Word does not complain about a broken link.
         const docEntryFinal = zip.getEntry('word/document.xml');
         if (docEntryFinal) {
             let docContent = docEntryFinal.getData().toString('utf8');
+            // Keep legacy href->id fix for VML
             docContent = docContent.replace(/r:id="rId5"\s+r:href="(rId\d+)"/g, 'r:id="$1"');
+
+            // Determine which rIds still exist in rels.
+            const relsNow = zip.getEntry('word/_rels/document.xml.rels').getData().toString('utf8');
+            const validIds = new Set(
+                [...relsNow.matchAll(/Id="([^"]+)"/g)].map((m) => m[1])
+            );
+            // Neutralise any imagedata/blip whose rId was removed.
+            docContent = docContent.replace(/<v:imagedata\b[^>]*\/>/g, (tag) => {
+                const idm = tag.match(/r:id="([^"]+)"/);
+                if (idm && !validIds.has(idm[1])) {
+                    return ''; // drop broken image reference entirely
+                }
+                return tag;
+            });
+
             zip.updateFile('word/document.xml', Buffer.from(docContent, 'utf8'));
         }
 

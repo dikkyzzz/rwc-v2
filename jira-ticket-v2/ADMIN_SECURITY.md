@@ -1,146 +1,74 @@
-# 🔐 Admin Security System
+# 🔐 Admin & Monitoring Security System
 
 ## Overview
-Sistem keamanan admin yang telah diimplementasi untuk melindungi halaman administrasi dari akses yang tidak sah.
+Dokumen ini menjelaskan sistem autentikasi portal monitoring RWC Indonesia
+(`jira-ticket-v2`) sebagaimana **diimplementasikan saat ini**. Versi lama dokumen
+ini menyebut kredensial default (`admin/admin123`), bcrypt, dan session
+in-memory/localStorage — semuanya sudah **tidak berlaku**.
 
-## 🔑 Kredensial Admin
-- **Username**: `admin`
-- **Password**: `admin123`
+## 🔑 Akun & Kredensial
 
-> ⚠️ **PENTING**: Untuk production, ganti password default dan simpan kredensial di environment variables!
+- **Tidak ada akun atau password default.** Aplikasi tidak lagi membuat user
+  otomatis saat startup. Seeding otomatis pernah menimpa `password_hash` user
+  asli setiap restart, sehingga dihapus.
+- User dikelola lewat panel admin (`/api/admin/monitoring-users`) atau diimpor
+  dari dump database operasional.
+- Role yang didukung: `super_admin`, `admin`, `user`.
+  - `super_admin` / `admin` → akses global (semua negara).
+  - `user` → hanya issue untuk `access_country_name` yang ditetapkan.
+  - Hanya `super_admin` yang dapat mengelola user monitoring.
+- Akun `user` yang tidak bernama akan diberi display name `NFP WDQMS <negara>`.
 
-## 🛡️ Fitur Keamanan
+## 🛡️ Fitur Keamanan (aktual)
 
-### 1. **Authentication System**
-- Login dengan username/password
-- Session token yang aman (32-byte random hex)
-- Token expiration (24 jam)
-- Automatic logout saat token expired
+### 1. Autentikasi & Hashing
+- Password di-hash dengan **`crypto.scryptSync`** (salt acak 16 byte, output
+  64 byte, format `salt:hash`) — **bukan bcrypt**.
+- Verifikasi memakai `crypto.timingSafeEqual`.
+- `POST /api/monitoring/change-password` mewajibkan password baru minimal 8
+  karakter, berbeda dari yang lama, dan memverifikasi password lama.
+- Mengubah password meng-invalidasi sesi lain milik user tersebut.
 
-### 2. **Protected Endpoints**
-Semua endpoint admin dilindungi dengan middleware autentikasi:
-- `GET /api/admin/countries` - Lihat daftar negara
-- `POST /api/admin/countries` - Tambah negara baru
-- `DELETE /api/admin/countries/:id` - Hapus negara
+### 2. Session
+- Token acak 32 byte (64 hex), **disimpan sebagai SHA-256** di tabel `session`
+  MySQL (`token_hash`), sehingga token mentah tidak pernah tersimpan di DB.
+- Session tetap hidup setelah restart: in-memory cache + mirror MySQL, dimuat
+  ulang saat boot (`PersistentSessionStore`).
+- Masa berlaku **24 jam** (`SESSION_MAX_AGE_MS`).
+- Cookie `monitoring_session` / `admin_session`: `HttpOnly`, `SameSite=Lax`,
+  `Path=/`, `Secure` bila request HTTPS.
 
-### 3. **Session Management**
-- Token disimpan di localStorage browser
-- Server-side session validation
-- Automatic cleanup expired sessions
+### 3. Endpoint terproteksi
+- `POST /api/monitoring/login`, `GET /api/monitoring/session`,
+  `POST /api/monitoring/logout`, `POST /api/monitoring/change-password`.
+- `GET /api/issues`, `/api/summary`, `/api/countries`,
+  `/api/stats/countries`, `/api/stats/countries-status` — difilter per negara
+  sesuai user.
+- Manajemen user (`/api/admin/monitoring-users*`) — `super_admin` saja.
+- Pengelolaan `country` (`/api/admin/countries*`) — admin.
+- Admin juga menerima `Authorization: Bearer <token>` di samping cookie.
 
-### 4. **Access Control**
-- Halaman admin hanya bisa diakses setelah login
-- Redirect otomatis ke halaman login jika tidak terautentikasi
-- Logout otomatis saat token invalid
+### 4. Guard aturan bisnis
+- Super admin terakhir tidak bisa dinonaktifkan, diturunkan role-nya, atau
+  dihapus.
+- Setiap request tetap divalidasi terhadap status `is_active` user.
 
-## 📁 File yang Dibuat/Dimodifikasi
-
-### File Baru:
-- `public/admin-login.html` - Halaman login admin
-- `ADMIN_SECURITY.md` - Dokumentasi keamanan
-
-### File yang Dimodifikasi:
-- `server/server.js` - Menambahkan sistem autentikasi
-- `public/admin.html` - Menambahkan proteksi akses
-- `public/index.html` - Update link admin ke login
-- `public/about.html` - Update link admin ke login
-- `public/contact.html` - Update link admin ke login
-- `public/report.html` - Update link admin ke login
-- `public/stats.html` - Update link admin ke login
-
-## 🚀 Cara Menggunakan
-
-### 1. **Akses Admin Panel**
-1. Klik menu "Admin" di navbar
-2. Akan diarahkan ke halaman login
-3. Masukkan kredensial admin
-4. Setelah login berhasil, akan diarahkan ke admin panel
-
-### 2. **Kelola Countries**
-- Tambah negara baru dengan nama dan kode negara
-- Hapus negara yang tidak diperlukan
-- Data tersimpan di database MySQL
-
-### 3. **Logout**
-- Klik tombol "Logout" di admin panel
-- Session akan dihapus dan diarahkan ke halaman login
+## 📁 File Terkait
+- `server/lib/auth.js` — session store, hashing, cookie, middleware.
+- `server/lib/session-store.js` — `PersistentSessionStore` (MySQL mirror).
+- `server/lib/monitoring-users.js` — bootstrap tabel + filter per negara.
+- `server/server.js` — endpoint auth, admin, monitoring.
 
 ## 🔧 Konfigurasi untuk Production
+- Set `JIRA_API_TOKEN`, kredensial DB (`DB_*`) di `.env`. **Jangan** gunakan
+  kredensial DB default (`root` tanpa password).
+- Sajikan di belakang HTTPS (cookie `Secure` aktif otomatis saat `X-Forwarded-Proto: https`).
+- Header keamanan (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy`) sudah dipasang global
+  di `server.js`.
 
-### 1. **Environment Variables**
-```bash
-# .env
-ADMIN_USERNAME=your_admin_username
-ADMIN_PASSWORD=your_secure_password
-SESSION_SECRET=your_session_secret_key
-```
-
-### 2. **Database Session Store**
-Ganti in-memory session store dengan database:
-```javascript
-// Gunakan Redis atau MySQL untuk session storage
-const Redis = require('redis');
-const client = Redis.createClient();
-```
-
-### 3. **Password Hashing**
-Gunakan bcrypt untuk hash password:
-```javascript
-const bcrypt = require('bcrypt');
-const hashedPassword = await bcrypt.hash(password, 10);
-```
-
-### 4. **HTTPS**
-Pastikan menggunakan HTTPS untuk production:
-```javascript
-app.use(helmet()); // Security headers
-```
-
-## 🛠️ API Endpoints
-
-### Authentication
-- `POST /api/admin/login` - Login admin
-- `GET /api/admin/verify` - Verify token
-- `POST /api/admin/logout` - Logout admin
-
-### Countries Management (Protected)
-- `GET /api/admin/countries` - Get all countries
-- `POST /api/admin/countries` - Add new country
-- `DELETE /api/admin/countries/:id` - Delete country
-
-## 🔍 Testing
-
-### 1. **Test Login**
-```bash
-curl -X POST http://localhost:4000/api/admin/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin123"}'
-```
-
-### 2. **Test Protected Endpoint**
-```bash
-curl -X GET http://localhost:4000/api/admin/countries \
-  -H "Authorization: Bearer YOUR_TOKEN"
-```
-
-## ⚠️ Security Considerations
-
-1. **Password Policy**: Implementasi password yang kuat
-2. **Rate Limiting**: Batasi jumlah percobaan login
-3. **Audit Logging**: Log semua aktivitas admin
-4. **CSRF Protection**: Implementasi CSRF tokens
-5. **Input Validation**: Validasi semua input user
-6. **SQL Injection**: Gunakan prepared statements (sudah diimplementasi)
-
-## 📝 Notes
-
-- Sistem ini menggunakan session-based authentication
-- Token disimpan di localStorage (bisa diubah ke httpOnly cookies)
-- Session expired setelah 24 jam
-- Semua endpoint admin memerlukan valid token
-- Redirect otomatis ke login jika tidak terautentikasi
-
-
-
-
-
+## ⚠️ Catatan Keamanan
+- Rate limiting login belum diimplementasi di aplikasi ini.
+- Audit logging admin belum ada di portal ini (audit ada di WDQMS v2 backend).
+- CSRF: mengandalkan `SameSite=Lax` cookie; tidak ada token CSRF terpisah.
+- Gunakan prepared statement (sudah diterapkan di semua query).
