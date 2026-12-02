@@ -2,6 +2,9 @@
 const mysql = require('mysql2/promise');
 
 // Konfigurasi database MySQL
+// Catatan: mysql2 v3 tidak lagi menerima opsi `reconnect`, `acquireTimeout`,
+// dan `timeout` di level pool (dulu legacy mysql). Menghapusnya menghilangkan
+// warning "Ignoring invalid configuration option" yang kelak jadi error.
 const dbConfig = {
     host: process.env.DB_HOST || 'localhost',
     user: process.env.DB_USER || 'root',
@@ -11,9 +14,9 @@ const dbConfig = {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
-    acquireTimeout: 60000,
-    timeout: 60000,
-    reconnect: true
+    // Timeout koneksi & query diatur via `connectTimeout` (ms) — opsi valid mysql2.
+    connectTimeout: 60000,
+    enableKeepAlive: true
 };
 
 // Buat connection pool
