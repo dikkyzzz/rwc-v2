@@ -43,8 +43,11 @@ app.get('/api/logs/scrape', async (req, res) => {
     }
 });
 
-app.listen(PORT, () => {
-    console.log(`Logs server on http://localhost:${PORT}`);
+// Bind localhost saja: log scrape bersifat internal, dan panel admin
+// mengambilnya lewat portal utama (same-origin /api/logs/scrape), bukan
+// langsung ke port ini. LAN tidak perlu — dan tidak boleh — mengaksesnya.
+app.listen(PORT, '127.0.0.1', () => {
+    console.log(`Logs server on http://127.0.0.1:${PORT}`);
 });
 
 

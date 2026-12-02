@@ -2453,13 +2453,53 @@ async function startServer() {
             }
         }, 1000 * 60 * 30); // 30 menit
 
-        app.listen(PORT, () => {
-            console.log(`🌐 Server berjalan di http://localhost:${PORT}`);
-
-            // Jalankan scrape awal tanpa menahan server startup.
-            fetchIssues().catch((error) => {
-                console.error('❌ Error running initial scrape:', error);
+        // Bind: localhost selalu; gateway bridge Docker di-scan berkala
+        // (Caddy menjangkau portal via host.docker.internal). LAN **tidak**
+        // bisa menjangkau portal langsung — hanya lewat Caddy (same-origin).
+        // Set HOST_BIND=all untuk mengembalikan perilaku 0.0.0.0.
+        const HOST_BIND = process.env.HOST_BIND || 'docker';
+        const boundHosts = new Set();
+        const listenOn = (host) => new Promise((resolve) => {
+            if (boundHosts.has(host)) return resolve(true);
+            const srv = app.listen(PORT, host, () => {
+                boundHosts.add(host);
+                console.log(`🌐 Portal listening on ${host}:${PORT}`);
+                resolve(true);
             });
+            srv.on('error', (err) => {
+                console.error(`⚠️ Bind gagal ${host}:${PORT} — ${err.message}`);
+                resolve(false);
+            });
+        });
+
+        await listenOn('127.0.0.1');
+
+        if (HOST_BIND === 'all') {
+            await listenOn('0.0.0.0');
+        } else {
+            // Scan berkala: saat boot, PM2 bisa start sebelum Docker, sehingga
+            // interface bridge (docker0 / br-xxx) belum ada. Begitu muncul,
+            // bind otomatis tanpa perlu restart manual. Catatan: docker0
+            // (172.17.0.1, target host.docker.internal) sering DOWN sehingga
+            // tidak muncul di os.networkInterfaces() — dicoba eksplisit.
+            const scanBridgeInterfaces = async () => {
+                const os = require('os');
+                const candidates = new Set(['172.17.0.1']);
+                for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+                    if (!/^(docker|br-)/.test(name)) continue;
+                    for (const addr of addrs || []) {
+                        if (addr.family === 'IPv4') candidates.add(addr.address);
+                    }
+                }
+                for (const host of candidates) await listenOn(host);
+            };
+            await scanBridgeInterfaces();
+            setInterval(scanBridgeInterfaces, 30_000).unref();
+        }
+
+        // Jalankan scrape awal tanpa menahan server startup.
+        fetchIssues().catch((error) => {
+            console.error('❌ Error running initial scrape:', error);
         });
     } catch (error) {
         console.error('❌ Error starting server:', error);
