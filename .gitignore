@@ -81,3 +81,4 @@ new.jpg
 # Extracted .so files so Puppeteer can run without root apt.
 # Recreate with the documented apt-get download + dpkg-deb steps.
 jira-ticket-v2/server/chrome-libs/
+backups/
