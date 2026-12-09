@@ -411,7 +411,7 @@
 
             <div id="alertContainer" aria-live="polite"></div>
 
-            <form id="loginForm" novalidate>
+            <form id="loginForm" novalidate autocomplete="off">
                 <div class="field">
                     <label for="username">Email address</label>
                     <div class="control">
@@ -425,7 +425,7 @@
                     <label for="password">Password</label>
                     <div class="control">
                         <i class="bi bi-lock lead" aria-hidden="true"></i>
-                        <input type="password" id="password" name="password" autocomplete="current-password"
+                        <input type="password" id="password" name="password" autocomplete="off"
                                placeholder="Your password" required>
                         <button type="button" class="toggle" id="togglePassword"
                                 aria-label="Show password" aria-pressed="false" aria-controls="password">
